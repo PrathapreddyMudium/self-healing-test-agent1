@@ -18,7 +18,7 @@ def test_checkout_submit_shows_success_message():
 
         page.fill("#email", "shopper@example.com")
         page.fill("#card-number", "4242424242424242")
-        page.click('[data-testid=\"submit-order\"]', timeout=5000)
+        page.click('[data-testid="submit-order"]', timeout=5000)
 
         success = page.locator("#success-message")
         success.wait_for(state="visible", timeout=3000)
