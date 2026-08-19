@@ -2,8 +2,10 @@
 specific tool wrappers) so each one is trivially unit-testable in isolation
 from the LLM and from LangGraph.
 """
+import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,11 +34,15 @@ class RunResult:
 
 
 def run_test(test_path: str, env: dict | None = None) -> RunResult:
+    # sys.executable, not "python": the latter resolves via PATH and can pick a
+    # different interpreter than the (virtual) environment the agent runs in,
+    # which shows up as "No module named pytest".
+    child_env = {**os.environ, **(env or {})}
     proc = subprocess.run(
-        ["python", "-m", "pytest", test_path, "-v", "--tb=short"],
+        [sys.executable, "-m", "pytest", test_path, "-v", "--tb=short"],
         capture_output=True,
         text=True,
-        env=env,
+        env=child_env,
         timeout=60,
     )
     return RunResult(passed=proc.returncode == 0, stdout=proc.stdout, stderr=proc.stderr)
@@ -67,13 +73,24 @@ class DomElement:
         return f"<{self.tag} {attr_str}>{text}</{self.tag}>".strip()
 
 
+class TargetUnreachableError(RuntimeError):
+    """The app under test isn't serving on the given URL."""
+
+
 def snapshot_dom(url: str, interesting_tags=("button", "input", "form", "a", "div")) -> list[DomElement]:
     """Fetch the page and extract interactive/labelled elements as candidate
     selectors — a lightweight alternative to a full Playwright DOM dump, and
     works without a browser binary since these demo pages are static HTML.
     For JS-rendered apps, swap this for a Playwright page.content() fetch.
     """
-    resp = requests.get(url, timeout=5)
+    try:
+        resp = requests.get(url, timeout=5)
+    except requests.exceptions.RequestException as exc:
+        raise TargetUnreachableError(
+            f"Could not reach the app under test at {url} ({exc.__class__.__name__}). "
+            f"Start the demo server first, e.g.:\n"
+            f'  $env:DEMO_APP_PORT="8080"; python demo_app/serve.py'
+        ) from exc
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
 
@@ -127,10 +144,18 @@ def apply_patch(file_path: str, old_str: str, new_str: str) -> str:
 # 4. Git operations
 # ---------------------------------------------------------------------------
 
+class NothingToCommitError(RuntimeError):
+    """git had no staged changes — the fix is already committed."""
+
+
 def run_git(*args: str, cwd: str = ".") -> str:
     proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
     if proc.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr}")
+        # git reports "nothing to commit" on stdout, not stderr — without this
+        # fallback such failures surface as a blank, undiagnosable message.
+        detail = (proc.stderr.strip() or proc.stdout.strip()
+                  or f"exit code {proc.returncode}")
+        raise RuntimeError(f"git {' '.join(args)} failed: {detail}")
     return proc.stdout.strip()
 
 
@@ -140,7 +165,13 @@ def create_fix_branch(branch_name: str, cwd: str = ".") -> None:
 
 def commit_fix(file_path: str, message: str, cwd: str = ".") -> None:
     run_git("add", file_path, cwd=cwd)
-    run_git("commit", "-m", message, cwd=cwd)
+    try:
+        run_git("commit", "-m", message, cwd=cwd)
+    except RuntimeError as exc:
+        text = str(exc)
+        if "nothing to commit" in text or "no changes added" in text:
+            raise NothingToCommitError(text) from exc
+        raise
 
 
 def push_branch(branch_name: str, cwd: str = ".") -> None:

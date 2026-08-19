@@ -24,6 +24,7 @@ from agent.tools import (
     PatchError,
     create_fix_branch,
     commit_fix,
+    NothingToCommitError,
     push_branch,
     open_github_pr,
 )
@@ -57,7 +58,7 @@ class HealState(TypedDict, total=False):
 
 
 def node_run_test(state: HealState) -> HealState:
-    result = run_test(state["test_path"])
+    result = run_test(state["test_path"], env={"TARGET_URL": state["target_url"]})
     return {
         **state,
         "passed": result.passed,
@@ -124,16 +125,23 @@ def node_apply_patch(state: HealState) -> HealState:
 
 
 def node_verify_fix(state: HealState) -> HealState:
-    result = run_test(state["test_path"])
+    result = run_test(state["test_path"], env={"TARGET_URL": state["target_url"]})
     return {**state, "passed": result.passed, "error_summary": result.error_summary}
 
 
 def node_open_pr(state: HealState) -> HealState:
-    commit_fix(
-        state["test_path"],
-        f"agent: fix broken selector in {Path(state['test_path']).name}\n\n{state['root_cause']}",
-        cwd=state["repo_dir"],
-    )
+    try:
+        commit_fix(
+            state["test_path"],
+            f"agent: fix broken selector in {Path(state['test_path']).name}\n\n{state['root_cause']}",
+            cwd=state["repo_dir"],
+        )
+    except NothingToCommitError:
+        pass  # identical fix already committed by an earlier run — go on to the PR
+    except RuntimeError as exc:
+        return {**state, "pr_url": None,
+                "status": f"fix verified locally but commit failed: {exc}"}
+
     pushed = True
     try:
         push_branch(state["branch_name"], cwd=state["repo_dir"])

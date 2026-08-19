@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from agent.graph import build_graph
 import agent.graph as graph_mod
 from agent.models import SimulatedModel
+from agent.tools import TargetUnreachableError
 
 load_dotenv()
 
@@ -19,7 +20,7 @@ load_dotenv()
 def main():
     parser = argparse.ArgumentParser(description="Self-healing test agent")
     parser.add_argument("--test", required=True, help="Path to the test file to heal")
-    parser.add_argument("--url", default=os.getenv("TARGET_URL", "http://localhost:8000"))
+    parser.add_argument("--url", default=os.getenv("TARGET_URL", "http://127.0.0.1:8000"))
     parser.add_argument("--repo-dir", default=".")
     parser.add_argument("--github-repo", default=os.getenv("GITHUB_REPO"))
     parser.add_argument("--base-branch", default=os.getenv("GITHUB_BASE_BRANCH", "main"))
@@ -41,18 +42,22 @@ def main():
     print(f"\n🔎 Running {args.test} against {args.url} ...")
 
     final_state = None
-    for event in graph.stream({
-        "test_path": args.test,
-        "target_url": args.url,
-        "repo_dir": args.repo_dir,
-        "github_repo": args.github_repo,
-        "github_token": os.getenv("GITHUB_TOKEN"),
-        "base_branch": args.base_branch,
-        "attempt": 0,
-    }):
-        for node_name, node_state in event.items():
-            _print_step(node_name, node_state)
-            final_state = node_state
+    try:
+        for event in graph.stream({
+            "test_path": args.test,
+            "target_url": args.url,
+            "repo_dir": args.repo_dir,
+            "github_repo": args.github_repo,
+            "github_token": os.getenv("GITHUB_TOKEN"),
+            "base_branch": args.base_branch,
+            "attempt": 0,
+        }):
+            for node_name, node_state in event.items():
+                _print_step(node_name, node_state)
+                final_state = node_state
+    except TargetUnreachableError as exc:
+        print(f"\n🛑 {exc}\n")
+        raise SystemExit(2)
 
     print("\n" + "=" * 60)
     if final_state and final_state.get("passed") and not final_state.get("status"):

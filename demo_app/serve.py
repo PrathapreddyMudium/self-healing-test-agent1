@@ -33,5 +33,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"Serving checkout page {VERSION} at http://localhost:{PORT}")
-    HTTPServer(("localhost", PORT), Handler).serve_forever()
+    print(f"Serving checkout page {VERSION} at http://127.0.0.1:{PORT}")
+    HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
